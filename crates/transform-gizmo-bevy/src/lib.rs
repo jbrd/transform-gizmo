@@ -376,11 +376,21 @@ pub struct GizmoDragStarted;
 #[derive(Debug, Message, Default)]
 pub struct GizmoDragging;
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_gizmos(
     q_window: Query<&Window, With<PrimaryWindow>>,
     q_gizmo_camera: Query<(&Camera, &GlobalTransform), With<GizmoCamera>>,
-    mut q_targets: Query<(Entity, &mut Transform, &mut GizmoTarget), Without<GizmoCamera>>,
+    mut q_targets: Query<
+        (
+            Entity,
+            &mut Transform,
+            &GlobalTransform,
+            &mut GizmoTarget,
+            Option<&ChildOf>,
+        ),
+        Without<GizmoCamera>,
+    >,
+    q_global_transforms: Query<(Entity, &GlobalTransform)>,
     mut drag_started: MessageReader<GizmoDragStarted>,
     mut dragging: MessageReader<GizmoDragging>,
     gizmo_options: Res<GizmoOptions>,
@@ -491,9 +501,13 @@ fn update_gizmos(
     let mut target_entities: Vec<Entity> = vec![];
     let mut target_transforms: Vec<Transform> = vec![];
 
-    for (entity, mut target_transform, mut gizmo_target) in &mut q_targets {
+    for (entity, mut target_transform, target_global_transform, mut gizmo_target, opt_child_of) in
+        &mut q_targets
+    {
+        let world_transform = target_global_transform.compute_transform();
+
         target_entities.push(entity);
-        target_transforms.push(*target_transform);
+        target_transforms.push(world_transform);
 
         if gizmo_options.group_targets {
             gizmo_storage
@@ -519,9 +533,9 @@ fn update_gizmos(
         let gizmo_result = gizmo.update(
             gizmo_interaction,
             &[math::Transform {
-                translation: target_transform.translation.as_dvec3().into(),
-                rotation: target_transform.rotation.as_dquat().into(),
-                scale: target_transform.scale.as_dvec3().into(),
+                translation: world_transform.translation.as_dvec3().into(),
+                rotation: world_transform.rotation.as_dquat().into(),
+                scale: world_transform.scale.as_dvec3().into(),
             }],
         );
 
@@ -535,10 +549,25 @@ fn update_gizmos(
                 bevy_log::warn!("No transform found in GizmoResult!");
                 continue;
             };
+            let parent_transform = if let Some(child_of) = opt_child_of {
+                if let Ok((_, parent_transform_result)) = q_global_transforms.get(child_of.parent())
+                {
+                    *parent_transform_result
+                } else {
+                    GlobalTransform::IDENTITY
+                }
+            } else {
+                GlobalTransform::IDENTITY
+            };
 
-            target_transform.translation = DVec3::from(result_transform.translation).as_vec3();
-            target_transform.rotation = DQuat::from(result_transform.rotation).as_quat();
-            target_transform.scale = DVec3::from(result_transform.scale).as_vec3();
+            let new_transform_ws: GlobalTransform = Transform {
+                translation: DVec3::from(result_transform.translation).as_vec3(),
+                rotation: DQuat::from(result_transform.rotation).as_quat(),
+                scale: DVec3::from(result_transform.scale).as_vec3(),
+            }
+            .into();
+
+            *target_transform = new_transform_ws.reparented_to(&parent_transform);
         }
 
         gizmo_target.latest_result = gizmo_result.map(|(result, _)| result);
@@ -563,7 +592,9 @@ fn update_gizmos(
 
         let is_focused = gizmo.is_focused();
 
-        for (i, (_, mut target_transform, mut gizmo_target)) in q_targets.iter_mut().enumerate() {
+        for (i, (_, mut target_transform, _, mut gizmo_target, opt_child_of)) in
+            q_targets.iter_mut().enumerate()
+        {
             gizmo_target.is_active = gizmo_result.is_some();
             gizmo_target.is_focused = is_focused;
 
@@ -573,9 +604,25 @@ fn update_gizmos(
                     continue;
                 };
 
-                target_transform.translation = DVec3::from(result_transform.translation).as_vec3();
-                target_transform.rotation = DQuat::from(result_transform.rotation).as_quat();
-                target_transform.scale = DVec3::from(result_transform.scale).as_vec3();
+                let parent_transform = if let Some(child_of) = opt_child_of {
+                    if let Ok((_, parent_transform_result)) =
+                        q_global_transforms.get(child_of.parent())
+                    {
+                        *parent_transform_result
+                    } else {
+                        GlobalTransform::IDENTITY
+                    }
+                } else {
+                    GlobalTransform::IDENTITY
+                };
+
+                let new_transform_ws: GlobalTransform = Transform {
+                    translation: DVec3::from(result_transform.translation).as_vec3(),
+                    rotation: DQuat::from(result_transform.rotation).as_quat(),
+                    scale: DVec3::from(result_transform.scale).as_vec3(),
+                }
+                .into();
+                *target_transform = new_transform_ws.reparented_to(&parent_transform);
             }
 
             gizmo_target.latest_result = gizmo_result.as_ref().map(|(result, _)| *result);
